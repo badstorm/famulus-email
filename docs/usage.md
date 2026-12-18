@@ -1,6 +1,6 @@
 # Usage
 
-`@duckpage/famulus-email` gives a Famulus agent a mailbox: it reads the emails, opens an agent session for each, and replies
+`@duckpage/famulus-email` gives a Famulus agent a mailbox: it reads the emails, runs the agent on each, and replies
 from the same mailbox.
 
 ## What it adds
@@ -9,11 +9,25 @@ from the same mailbox.
   (`processed_emails` in the agent's database: failed ones are retried, up to 5 times) and runs the **`email.received` pipeline**;
   an email nobody takes becomes an `llm` task (the fallback task `email_llm` summarises it);
 - **`mailer`**: replies by SMTP, in the same thread;
-- **`email_assistant`**: the default handler: one PI Web project per sender, one session per email, the reply
-  from `RISPOSTA.md` and the files in `output/`. Turn it off with `email_assistant.enabled: false` when a project
-  brings its own;
-- **`EmailToPiWebModule`**: the base class for your own email module: implement `resolveClientName`,
-  `buildAgentsMd`, `initialPromptText`, and optionally `extraProjectFiles` and `afterSession`.
+- **`email_assistant`**: the default handler (below). Turn it off with `email_assistant.enabled: false` when a
+  project brings its own;
+- **`EmailRunModule`**: the base class for your own email module: implement `resolveClientName`,
+  `buildAgentsMd`, `initialPromptText`, and optionally `workspaceKey`, `extraProjectFiles` and `afterRun`.
+
+## The email assistant
+
+Each email becomes a [run](https://github.com/duckpage/famulus/blob/main/docs/modules.md#runs) of the core:
+
+1. the **workspace** is the sender's (`email:<address>`, named after the sender), with an `AGENTS.md`; the email goes
+   in its own folder, `email-<date>-<uid>-<subject>/`, with `email.md`, `attachments/` and `email.json` (what the
+   reply needs);
+2. the **thread is the conversation**: an email whose `In-Reply-To` or `References` names an earlier message of the
+   workspace continues that conversation, so the agent starts from its summary and earlier emails instead of from
+   zero; any other email starts a new one;
+3. the core queues the run (one at a time on a local model) and records it in the workspace's `history.md`;
+4. when the run is done, the reply leaves in the same thread: `RISPOSTA.md` of the email's folder (or the agent's
+   answer) and the files in `output/`. This happens also when the run finishes after a restart. A run that fails
+   marks the email failed, and it is retried at a later poll (up to 5 times).
 
 With [`@duckpage/famulus-odoo`](https://github.com/duckpage/famulus-odoo) the sender's Odoo user is resolved before the
 handlers run (`ctx.senderUserId`).

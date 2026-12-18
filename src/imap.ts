@@ -20,6 +20,9 @@ export interface Attachment {
 export interface ImapEmail {
   uid: number;
   messageId?: string | null;
+  /** The Message-ID this email answers, and the thread's Message-IDs, oldest first. */
+  inReplyTo?: string | null;
+  references?: string[];
   fromAddr: string;
   toAddr: string;
   subject: string;
@@ -285,6 +288,8 @@ export class ImapModule extends BaseModule {
     return {
       uid,
       messageId: parsed.messageId || null,
+      inReplyTo: parsed.inReplyTo || null,
+      references: Array.isArray(parsed.references) ? parsed.references : parsed.references ? [parsed.references] : [],
       fromAddr: parsed.from?.text || '',
       toAddr: parsed.to?.text || '',
       subject: parsed.subject || '',

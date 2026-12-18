@@ -10,6 +10,8 @@ declare module 'mailparser' {
     html?: any;
     subject?: string;
     messageId?: string;
+    inReplyTo?: string;
+    references?: string | string[];
     date?: Date;
     from?: { text?: string; value?: Array<{ address?: string }> };
     to?: { text?: string; value?: Array<{ address?: string }> };

@@ -39,7 +39,7 @@ export class MailerModule extends BaseModule {
 
   /** Risponde a un'email nello stesso thread. */
   async sendReply(
-    originalEmail: { fromAddr: string; messageId?: string | null; subject?: string },
+    originalEmail: { fromAddr: string; messageId?: string | null; subject?: string; references?: string[] },
     text: string,
     attachments: ReplyAttachment[] = [],
   ): Promise<void> {
@@ -54,7 +54,8 @@ export class MailerModule extends BaseModule {
       subject,
       text,
       inReplyTo: originalEmail.messageId || undefined,
-      references: originalEmail.messageId || undefined,
+      // The whole thread, so the sender's next reply still points at its start.
+      references: [...(originalEmail.references || []), originalEmail.messageId || ''].filter(Boolean),
       attachments: attachments.map((a) => ({ filename: a.filename, path: a.path, content: a.content })),
     });
     logger.info(`mailer: risposta inviata a ${originalEmail.fromAddr}`);

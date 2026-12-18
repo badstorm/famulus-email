@@ -1,13 +1,14 @@
-// Default email assistant (email -> PI Web session -> reply); a pack disables it with email_assistant.enabled: false.
+// Default email assistant (email -> run in the sender's workspace -> reply); a project disables it with email_assistant.enabled: false.
 import * as fs from 'fs';
 import * as path from 'path';
-import { EmailToPiWebModule, senderAddr, senderDisplayName, type SkillInfo } from './email-to-piweb';
+import { EmailRunModule, senderAddr, senderDisplayName, type EmailMeta, type SkillInfo } from './email-runs';
 import { renderSkillMap, logger } from '@duckpage/famulus';
+import type { Run } from '@duckpage/famulus';
 import type { EmailPipelineContext } from './types';
 
-export class EmailAssistantModule extends EmailToPiWebModule {
+export class EmailAssistantModule extends EmailRunModule {
   name = 'email_assistant';
-  description = 'Groups emails by sender into a PI Web project, runs an agent session and replies by email';
+  description = 'Runs the agent on each email, in a workspace per sender with the thread as a conversation, and replies by email';
   requiredConfig = ['processing'];
   dependsOn = ['imap'];
 
@@ -18,9 +19,9 @@ export class EmailAssistantModule extends EmailToPiWebModule {
     return super.isAvailable(config);
   }
 
-  async setup(config: any): Promise<void> {
+  async setup(config: any, ctx?: any): Promise<void> {
     this.language = String(config.ai?.language || '').trim();
-    await super.setup(config);
+    await super.setup(config, ctx);
   }
 
   protected async resolveClientName(_ctx: EmailPipelineContext, email: any): Promise<string> {
@@ -33,10 +34,10 @@ export class EmailAssistantModule extends EmailToPiWebModule {
     const language = this.language
       ? `Always reply in ${this.language}.`
       : 'Reply in the language the email is written in.';
-    return `# Agent instructions — client project: ${clientName}
+    return `# Agent instructions — workspace of: ${clientName}
 
 Each email from this client is in an \`email-*/\` subfolder (named in the
-session prompt), with \`email.md\` (text and metadata) and any attachments in
+prompt), with \`email.md\` (text and metadata) and any attachments in
 \`attachments/\`. Work ONLY on the subfolder named in the current prompt.
 
 ## Goal
@@ -54,12 +55,13 @@ ${language}
     return `${heading}: read AGENTS.md and handle the email in \`${emailSlug}/email.md\` (attachments in \`${emailSlug}/attachments/\`, reply in \`${emailSlug}/RISPOSTA.md\`, files to attach in \`${emailSlug}/output/\`).`;
   }
 
-  protected async afterSession(ctx: EmailPipelineContext, emailDir: string, _clientName: string, responseText: string): Promise<void> {
-    const mailer = ctx.modules.get('mailer') as any;
+  // The reply: RISPOSTA.md (or the run's answer) and the files in output/, in the thread of the email.
+  protected async afterRun(run: Run, emailDir: string, email: EmailMeta): Promise<void> {
+    const mailer = this.moduleCtx?.modules.get('mailer') as any;
     if (!mailer?.available) return; // SMTP not configured: no reply
 
     const replyPath = path.join(emailDir, 'RISPOSTA.md');
-    const text = fs.existsSync(replyPath) ? fs.readFileSync(replyPath, 'utf8') : responseText;
+    const text = fs.existsSync(replyPath) ? fs.readFileSync(replyPath, 'utf8') : run.answer;
 
     const outDir = path.join(emailDir, 'output');
     const attachments = fs.existsSync(outDir)
@@ -68,11 +70,8 @@ ${language}
           .map((f) => ({ filename: f, path: path.join(outDir, f) }))
       : [];
 
-    try {
-      await mailer.sendReply(ctx.email, text, attachments);
-    } catch (exc: any) {
-      logger.error(`${this.name}: email reply failed: ${exc?.message}`);
-    }
+    await mailer.sendReply(email, text, attachments);
+    logger.info(`${this.name}: reply to email UID ${email.uid} sent (run ${run.id})`);
   }
 }
 
