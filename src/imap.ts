@@ -1,4 +1,4 @@
-// IMAP trigger: fetches new emails, saves the attachments, runs the `email.received` pipeline; unhandled emails become an "llm" task.
+// IMAP trigger: fetches new emails, saves the attachments, runs the `email.received` pipeline; an email no module takes is skipped.
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
@@ -7,7 +7,6 @@ import { simpleParser, ParsedMail } from 'mailparser';
 import { BaseModule, logger, agentDataDir, type ConfigTab, type ModuleContext } from '@duckpage/famulus';
 import { EmailStatus, EmailStore } from './store';
 import { parseMailConfig, type MailConfig } from './config';
-import { EmailLlmTask } from './tasks/email-llm';
 import type { EmailPipelineContext } from './types';
 
 export interface Attachment {
@@ -33,7 +32,6 @@ export interface ImapEmail {
   flags: string[];
 }
 
-const KIND_LLM = 'llm';
 
 function htmlToText(htmlText: string): string {
   let text = htmlText.replace(/<[^>]+>/g, ' ');
@@ -47,16 +45,6 @@ function htmlToText(htmlText: string): string {
 function stripSignature(body: string): string {
   const idx = body.search(/\n\s*-- \s*\n/);
   return (idx > 0 ? body.slice(0, idx) : body).trim();
-}
-
-function formatEmailDate(dateStr?: string | null): string {
-  if (!dateStr) return 'data N/D';
-  const dt = new Date(dateStr);
-  if (!isNaN(dt.getTime())) {
-    const p = (n: number) => String(n).padStart(2, '0');
-    return `${p(dt.getDate())}/${p(dt.getMonth() + 1)}/${dt.getFullYear()} ${p(dt.getHours())}:${p(dt.getMinutes())}`;
-  }
-  return dateStr.slice(0, 22);
 }
 
 function senderEmail(fromAddr: string): string {
@@ -119,24 +107,12 @@ class AsyncQueue<T> {
   }
 }
 
-/** The UID of the email a queued task came from: it travels in the task's payload (`email_uid`). */
-export function emailUidOf(task: any): number | null {
-  if (task?.kind !== KIND_LLM || !task.payload) return null;
-  try {
-    const uid = JSON.parse(task.payload).email_uid;
-    return Number.isInteger(uid) ? uid : null;
-  } catch {
-    return null;
-  }
-}
-
 export class ImapModule extends BaseModule {
   name = 'imap';
   description = 'Receives emails over IMAP and hands them to the email pipeline';
   readonly statusLabel = 'Email';
   // The core migrates this module's table before the modules that depend on the database start.
   dependsOn = ['database'];
-  tasks = [new EmailLlmTask()];
 
   configTabs: ConfigTab[] = [{
     id: 'mail',
@@ -180,15 +156,6 @@ export class ImapModule extends BaseModule {
     this._store = ctx?.db ? new EmailStore(ctx.db) : null;
     // One email at a time: sessions on shared hardware must not overlap.
     this._queue = new AsyncQueue<ImapEmail>((email) => this._processSingle(email), (email) => email.uid);
-    // The email's state follows the task it became.
-    ctx?.events.on('task.finished', ({ task, status, error }: any) => {
-      const uid = emailUidOf(task);
-      if (uid == null || !this._store) return;
-      const done = status === 'done'
-        ? this._store.updateStatus(uid, EmailStatus.COMPLETED)
-        : this._store.markFailed(uid, String(error?.message || error || 'task failed'));
-      done.catch((exc) => logger.warning(`email: state of UID ${uid} not saved: ${exc?.message}`));
-    });
   }
 
   private async _connect(): Promise<any> {
@@ -409,15 +376,12 @@ export class ImapModule extends BaseModule {
     const taskUuid = crypto.randomUUID();
     const inputDir = path.join(agentDataDir(), 'input', taskUuid);
     fs.mkdirSync(inputDir, { recursive: true });
-    const attachmentFilenames: string[] = [];
     for (const att of email.attachments) {
       fs.writeFileSync(path.join(inputDir, att.filename), att.data);
-      attachmentFilenames.push(att.filename);
       logger.info(`Saved attachment: ${att.filename} (${att.size} bytes)`);
     }
 
     // The `email.received` pipeline: a module takes the email with ctx.handled = true (or postpones it with deferred).
-    let senderUserId: number | null = null;
     {
       const extCtx: EmailPipelineContext = {
         email,
@@ -442,7 +406,6 @@ export class ImapModule extends BaseModule {
           onEmailError = exc;
         }
       }
-      senderUserId = extCtx.senderUserId ?? null; // set by @duckpage/famulus-odoo when loaded
       if (extCtx.deferred) {
         logger.info(`Email [UID ${email.uid}] rimandata da ${extCtx.handlerName || 'modulo esterno'}${extCtx.note ? ' — ' + extCtx.note : ''}`);
         return;
@@ -465,40 +428,9 @@ export class ImapModule extends BaseModule {
       }
     }
 
-    const queue = modules.get('database') as any;
-    if (queue) {
-      // KB: indicizza gli allegati se il modulo e' disponibile (optional)
-      const kbMod = modules.get('kb') as any;
-      if (kbMod && email.attachments.length) {
-        for (const att of email.attachments) {
-          try {
-            const r = await kbMod.addDocument(att.filename, att.data, `email:${email.uid}`);
-            if (r && !r.existed) await kbMod.indexDocumentSync(r.docId);
-          } catch (exc: any) {
-            logger.warning(`KB: allegato ${att.filename} non indicizzato: ${exc?.message}`);
-          }
-        }
-      }
-
-      const payload = JSON.stringify({
-        email_uid: email.uid,
-        task_uuid: taskUuid,
-        from_addr: email.fromAddr,
-        to_addr: email.toAddr,
-        subject: email.subject,
-        body: email.body,
-        html_body: email.htmlBody,
-        date: email.date,
-        input_dir: inputDir,
-        attachment_filenames: attachmentFilenames,
-        sender_user_id: senderUserId,
-      });
-      const ref = `Email del ${formatEmailDate(email.date)} · ${senderEmail(email.fromAddr)} · ${email.subject}`;
-      const task_id = await queue.enqueueTask(KIND_LLM, ref, { payload });
-      logger.info(`Task ${task_id} accodato per [UID ${email.uid}]`);
-    }
-
-    logger.info(`Done [UID ${email.uid}] — task in coda`);
+    // Nobody took it (the email assistant is off and no other module handles it): recorded, nothing else.
+    if (db) await db.markSkipped(email.uid, 'no module took the email');
+    logger.info(`Email [UID ${email.uid}] skipped: no module took it`);
   }
 }
 

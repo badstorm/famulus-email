@@ -1,4 +1,4 @@
-// The email state on the core's database: the module's migration, the life of an email, retries, the task's UID.
+// The email state on the core's database: the module's migration, the life of an email, retries.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -10,7 +10,6 @@ process.env.DATA_DIR = dataDir;
 
 const { DatabaseModule } = require('@duckpage/famulus');
 const { EmailStore, EmailStatus } = require('../dist/store');
-const { emailUidOf } = require('../dist/imap');
 
 async function open() {
   const database = new DatabaseModule();
@@ -64,20 +63,6 @@ test('failures are retried up to the limit, then abandoned; a restart fails what
     assert.equal(await store.getStatus(3), EmailStatus.FAILED);
     const applied = database.db.$client.prepare('SELECT count(*) AS n FROM __migrations__duckpage_famulus_email').get();
     assert.equal(applied.n, 1);
-  } finally {
-    database.teardown();
-  }
-});
-
-test('the UID of a queued email comes back from the task payload', async () => {
-  const database = await open();
-  try {
-    const id = await database.enqueueTask('llm', 'Email', { payload: JSON.stringify({ email_uid: 42, subject: 'x' }) });
-    const task = await database.dequeueTask();
-    assert.equal(task.id, id);
-    assert.equal(emailUidOf(task), 42);
-    assert.equal(emailUidOf({ kind: 'other', payload: '{"email_uid":1}' }), null);
-    assert.equal(emailUidOf({ kind: 'llm', payload: 'not json' }), null);
   } finally {
     database.teardown();
   }
