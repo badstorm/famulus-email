@@ -1,7 +1,7 @@
 # @duckpage/famulus-email
 
-Email for [Famulus](https://github.com/duckpage/famulus) agents: a mailbox the agent reads, an agent session for
-each email, a reply from the same mailbox.
+Email for [Famulus](https://github.com/duckpage/famulus) agents: a mailbox the agent reads, a run of the agent for
+each email (in a workspace per sender, with the thread as a conversation), a reply from the same mailbox.
 
 ## Install
 
