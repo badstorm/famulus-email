@@ -6,7 +6,7 @@ from the same mailbox.
 ## What it adds
 
 - **`imap`**: fetches new emails, saves the attachments, keeps each email's state in its own table
-  (`processed_emails`: failed ones are retried, up to 5 times) and runs the **`email.received` pipeline**;
+  (`processed_emails` in the agent's database: failed ones are retried, up to 5 times) and runs the **`email.received` pipeline**;
   an email nobody takes becomes an `llm` task (the fallback task `email_llm` summarises it);
 - **`mailer`**: replies by SMTP, in the same thread;
 - **`email_assistant`**: the default handler: one PI Web project per sender, one session per email, the reply

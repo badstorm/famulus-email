@@ -1,5 +1,11 @@
 // State of each received email (processed_emails): what was done, what failed and is retried.
 import { logger } from '@duckpage/famulus';
+import { and, eq, gte, inArray, isNotNull, lt, lte, sql } from 'drizzle-orm';
+import { processedEmails as emails } from './schema';
+
+// Rows changed by an update or a delete (better-sqlite3 reports `changes`).
+const changed = (res: any) => Number(res?.changes ?? res?.rowCount ?? 0);
+const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
 
 export enum EmailStatus {
   PENDING = 'pending',
@@ -14,43 +20,17 @@ export class EmailStore {
   PROCESSING_TIMEOUT_MINUTES = 10;
   private ready: Promise<void> | null = null;
 
-  /** `db` is the core's DatabaseModule (queryRaw). */
-  constructor(private db: { queryRaw(sql: string, params?: any[]): Promise<any> }) {}
+  /** `db` is the core's Drizzle instance (ctx.db); the table comes from this module's migrations. */
+  constructor(private db: any) {}
 
-  private query(sql: string, params: any[] = []): Promise<any> {
-    return this.db.queryRaw(sql, params);
-  }
-
-  // Table, indexes, and the emails a previous process left half done.
+  // The emails a previous process left half done (the table itself is created by the migrations).
   init(): Promise<void> {
     if (!this.ready) {
       this.ready = (async () => {
-        await this.query(`
-          CREATE TABLE IF NOT EXISTS processed_emails (
-            id SERIAL PRIMARY KEY,
-            uid INTEGER NOT NULL UNIQUE,
-            message_id TEXT,
-            sender TEXT NOT NULL,
-            recipient TEXT NOT NULL,
-            subject TEXT NOT NULL,
-            received_at TEXT,
-            processed_at TIMESTAMPTZ,
-            ai_analysis TEXT,
-            ai_json_data TEXT,
-            status TEXT NOT NULL DEFAULT 'pending',
-            error_message TEXT,
-            retry_count INTEGER NOT NULL DEFAULT 0,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-          );
-          CREATE INDEX IF NOT EXISTS idx_emails_status ON processed_emails(status);
-          CREATE INDEX IF NOT EXISTS idx_emails_received ON processed_emails(received_at);
-          CREATE INDEX IF NOT EXISTS idx_emails_sender ON processed_emails(sender);
-        `);
-        const r = await this.query(
-          `UPDATE processed_emails SET status='failed', error_message='interrupted by a restart', updated_at=NOW() WHERE status='processing'`,
-        );
-        if (r.rowCount) logger.warning(`email: ${r.rowCount} email(s) left 'processing' by a restart marked as failed`);
+        const res = await this.db.update(emails)
+          .set({ status: EmailStatus.FAILED, errorMessage: 'interrupted by a restart', updatedAt: new Date() })
+          .where(eq(emails.status, EmailStatus.PROCESSING));
+        if (changed(res)) logger.warning(`email: ${changed(res)} email(s) left 'processing' by a restart marked as failed`);
       })();
       this.ready.catch(() => { this.ready = null; }); // retry on the next call
     }
@@ -58,80 +38,69 @@ export class EmailStore {
   }
 
   async insertEmail(email: any): Promise<void> {
-    await this.query(`
-      INSERT INTO processed_emails (uid, message_id, sender, recipient, subject, received_at, status)
-      VALUES ($1, $2::text, $3, $4, $5, $6::text, $7)
-      ON CONFLICT (uid) DO NOTHING
-    `, [email.uid, email.messageId, email.fromAddr, email.toAddr, email.subject, email.date, EmailStatus.PENDING]);
+    await this.db.insert(emails).values({
+      uid: email.uid,
+      messageId: email.messageId ?? null,
+      sender: email.fromAddr,
+      recipient: email.toAddr,
+      subject: email.subject,
+      receivedAt: email.date == null ? null : String(email.date),
+      status: EmailStatus.PENDING,
+    }).onConflictDoNothing({ target: emails.uid });
   }
 
   async updateStatus(uid: number, status: EmailStatus, error?: string): Promise<void> {
-    await this.query(
-      `UPDATE processed_emails SET status=$1, error_message=$2::text, updated_at=NOW() WHERE uid=$3`,
-      [status, error || null, uid],
-    );
+    await this.db.update(emails).set({ status, errorMessage: error || null, updatedAt: new Date() }).where(eq(emails.uid, uid));
   }
 
   async markProcessing(uid: number): Promise<void> {
-    await this.query(
-      `UPDATE processed_emails SET status=$1, error_message=NULL, updated_at=NOW() WHERE uid=$2`,
-      [EmailStatus.PROCESSING, uid],
-    );
+    await this.db.update(emails).set({ status: EmailStatus.PROCESSING, errorMessage: null, updatedAt: new Date() }).where(eq(emails.uid, uid));
   }
 
   async markFailed(uid: number, error: string): Promise<void> {
-    await this.query(
-      `UPDATE processed_emails SET status=$1, error_message=$2, retry_count=retry_count+1, updated_at=NOW() WHERE uid=$3`,
-      [EmailStatus.FAILED, error, uid],
-    );
+    await this.db.update(emails)
+      .set({ status: EmailStatus.FAILED, errorMessage: error, retryCount: sql`${emails.retryCount} + 1`, updatedAt: new Date() })
+      .where(eq(emails.uid, uid));
   }
 
   async markSkipped(uid: number, reason: string): Promise<void> {
-    await this.query(
-      `UPDATE processed_emails SET status=$1, error_message=$2, updated_at=NOW() WHERE uid=$3`,
-      [EmailStatus.SKIPPED, reason, uid],
-    );
+    await this.db.update(emails).set({ status: EmailStatus.SKIPPED, errorMessage: reason, updatedAt: new Date() }).where(eq(emails.uid, uid));
   }
 
   async getStatus(uid: number): Promise<EmailStatus | null> {
-    const result = await this.query(`SELECT status FROM processed_emails WHERE uid=$1`, [uid]);
-    return result.rows.length ? (result.rows[0].status as EmailStatus) : null;
+    const [row] = await this.db.select({ status: emails.status }).from(emails).where(eq(emails.uid, uid));
+    return row ? (row.status as EmailStatus) : null;
   }
 
   async saveAiAnalysis(uid: number, analysis: string, jsonData?: string): Promise<void> {
-    await this.query(`
-      UPDATE processed_emails
-      SET ai_analysis=$1, ai_json_data=$2::text, processed_at=NOW(), status='completed', updated_at=NOW()
-      WHERE uid=$3
-    `, [analysis, jsonData || null, uid]);
+    const now = new Date();
+    await this.db.update(emails)
+      .set({ aiAnalysis: analysis, aiJsonData: jsonData || null, processedAt: now, status: EmailStatus.COMPLETED, updatedAt: now })
+      .where(eq(emails.uid, uid));
   }
 
   // Failed emails still worth a retry; emails stuck in 'processing' past the timeout count as failed.
   async getFailedUids(): Promise<number[]> {
-    await this.query(`
-      UPDATE processed_emails
-      SET status='failed', error_message='timeout: stuck in processing', updated_at=NOW()
-      WHERE status='processing' AND updated_at < NOW() - INTERVAL '${this.PROCESSING_TIMEOUT_MINUTES} minutes'
-    `);
-    const result = await this.query(
-      `SELECT uid FROM processed_emails WHERE status='failed' AND retry_count < $1`, [this.MAX_RETRIES],
-    );
-    return result.rows.map((r: any) => r.uid);
+    await this.db.update(emails)
+      .set({ status: EmailStatus.FAILED, errorMessage: 'timeout: stuck in processing', updatedAt: new Date() })
+      .where(and(eq(emails.status, EmailStatus.PROCESSING), lt(emails.updatedAt, minutesAgo(this.PROCESSING_TIMEOUT_MINUTES))));
+    const rows = await this.db.select({ uid: emails.uid }).from(emails)
+      .where(and(eq(emails.status, EmailStatus.FAILED), lt(emails.retryCount, this.MAX_RETRIES)));
+    return rows.map((r: any) => r.uid);
   }
 
   async getAbandonedUids(): Promise<number[]> {
-    const result = await this.query(
-      `SELECT uid FROM processed_emails WHERE status='failed' AND retry_count >= $1`, [this.MAX_RETRIES],
-    );
-    return result.rows.map((r: any) => r.uid);
+    const rows = await this.db.select({ uid: emails.uid }).from(emails)
+      .where(and(eq(emails.status, EmailStatus.FAILED), gte(emails.retryCount, this.MAX_RETRIES)));
+    return rows.map((r: any) => r.uid);
   }
 
   async cleanupOldRecords(days: number): Promise<number> {
-    const result = await this.query(`
-      DELETE FROM processed_emails
-      WHERE status IN ('completed','failed','skipped') AND processed_at IS NOT NULL
-      AND processed_at < NOW() - ($1 * INTERVAL '1 day')
-    `, [days]);
-    return result.rowCount;
+    const res = await this.db.delete(emails).where(and(
+      inArray(emails.status, [EmailStatus.COMPLETED, EmailStatus.FAILED, EmailStatus.SKIPPED]),
+      isNotNull(emails.processedAt),
+      lte(emails.processedAt, minutesAgo(days * 24 * 60)),
+    ));
+    return changed(res);
   }
 }
