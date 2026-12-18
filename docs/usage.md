@@ -7,7 +7,7 @@ from the same mailbox.
 
 - **`imap`**: fetches new emails, saves the attachments, keeps each email's state in its own table
   (`processed_emails` in the agent's database: failed ones are retried, up to 5 times) and runs the **`email.received` pipeline**;
-  an email nobody takes becomes an `llm` task (the fallback task `email_llm` summarises it);
+  an email no module takes is recorded as skipped;
 - **`mailer`**: replies by SMTP, in the same thread;
 - **`email_assistant`**: the default handler (below). Turn it off with `email_assistant.enabled: false` when a
   project brings its own;

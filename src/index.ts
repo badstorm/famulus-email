@@ -16,5 +16,3 @@ export { EmailStore, EmailStatus } from './store';
 export { parseMailConfig } from './config';
 export type { MailConfig } from './config';
 export type { EmailPipelineContext } from './types';
-export { EmailLlmTask } from './tasks/email-llm';
-export { buildEmailPrompt, analyzeEmail } from './tasks/email-prompt';
