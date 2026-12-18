@@ -20,8 +20,8 @@ email_assistant:
 Environment overrides: `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_IGNORE_SENDERS`,
 `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`.
 
-The module stays off while `mail.host` is empty. The email state and the assistant need the core's database
-(`processing:`).
+The module stays off while `mail.host` is empty. The email state lives in the agent's database
+(`processed_emails`, in `DATA_DIR/famulus.db`): nothing to configure.
 
 ## Network
 

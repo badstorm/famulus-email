@@ -21,7 +21,8 @@ mail:
   smtp_host: ""                # empty: no replies
 ```
 
-It needs the core's database (`processing:`).
+It keeps the state of each email in a table of the agent's database, created by its own migration: nothing to
+configure. It needs `@duckpage/famulus` 0.3.0 or later.
 
 ## Documentation
 

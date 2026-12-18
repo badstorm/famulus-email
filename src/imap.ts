@@ -116,10 +116,23 @@ class AsyncQueue<T> {
   }
 }
 
+/** The UID of the email a queued task came from: it travels in the task's payload (`email_uid`). */
+export function emailUidOf(task: any): number | null {
+  if (task?.kind !== KIND_LLM || !task.payload) return null;
+  try {
+    const uid = JSON.parse(task.payload).email_uid;
+    return Number.isInteger(uid) ? uid : null;
+  } catch {
+    return null;
+  }
+}
+
 export class ImapModule extends BaseModule {
   name = 'imap';
   description = 'Receives emails over IMAP and hands them to the email pipeline';
   readonly statusLabel = 'Email';
+  // The core migrates this module's table before the modules that depend on the database start.
+  dependsOn = ['database'];
   tasks = [new EmailLlmTask()];
 
   configTabs: ConfigTab[] = [{
@@ -161,17 +174,17 @@ export class ImapModule extends BaseModule {
   async setup(config: any, ctx?: ModuleContext): Promise<void> {
     this._config = parseMailConfig(config)!;
     this._ctx = ctx || null;
-    const db = ctx?.modules.get('database') as any;
-    this._store = db?.queryRaw ? new EmailStore(db) : null;
+    this._store = ctx?.db ? new EmailStore(ctx.db) : null;
     // One email at a time: sessions on shared hardware must not overlap.
     this._queue = new AsyncQueue<ImapEmail>((email) => this._processSingle(email), (email) => email.uid);
     // The email's state follows the task it became.
     ctx?.events.on('task.finished', ({ task, status, error }: any) => {
-      if (!task?.emailUid || !this._store) return;
+      const uid = emailUidOf(task);
+      if (uid == null || !this._store) return;
       const done = status === 'done'
-        ? this._store.updateStatus(task.emailUid, EmailStatus.COMPLETED)
-        : this._store.markFailed(task.emailUid, String(error?.message || error || 'task failed'));
-      done.catch((exc) => logger.warning(`email: state of UID ${task.emailUid} not saved: ${exc?.message}`));
+        ? this._store.updateStatus(uid, EmailStatus.COMPLETED)
+        : this._store.markFailed(uid, String(error?.message || error || 'task failed'));
+      done.catch((exc) => logger.warning(`email: state of UID ${uid} not saved: ${exc?.message}`));
     });
   }
 
@@ -476,7 +489,7 @@ export class ImapModule extends BaseModule {
         sender_user_id: senderUserId,
       });
       const ref = `Email del ${formatEmailDate(email.date)} · ${senderEmail(email.fromAddr)} · ${email.subject}`;
-      const task_id = await queue.enqueueTask(KIND_LLM, ref, email.uid, undefined, payload);
+      const task_id = await queue.enqueueTask(KIND_LLM, ref, { payload });
       logger.info(`Task ${task_id} accodato per [UID ${email.uid}]`);
     }
 
