@@ -4,7 +4,8 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { ImapFlow } from 'imapflow';
 import { simpleParser, ParsedMail } from 'mailparser';
-import { BaseModule, logger, agentDataDir, type ConfigTab, type ModuleContext } from '@duckpage/famulus';
+import { BaseModule, logger, agentDataDir, type ModuleAction, type ModuleConfigSection, type ModuleContext } from '@duckpage/famulus';
+import { MAIL_SCHEMA, checkMailbox } from './mail-schema';
 import { EmailStatus, EmailStore } from './store';
 import { parseMailConfig, type MailConfig } from './config';
 import type { EmailPipelineContext } from './types';
@@ -114,24 +115,20 @@ export class ImapModule extends BaseModule {
   // The core migrates this module's table before the modules that depend on the database start.
   dependsOn = ['database'];
 
-  configTabs: ConfigTab[] = [{
-    id: 'mail',
-    label: 'Email',
+  configSection: ModuleConfigSection = {
     section: 'mail',
-    optional: true,
-    fields: [
-      { key: 'host', label: 'IMAP host', placeholder: 'imap.example.com' },
-      { key: 'port', label: 'IMAP port', type: 'number', default: 993 },
-      { key: 'username', label: 'Username' },
-      { key: 'password', label: 'Password', type: 'password' },
-      { key: 'folder', label: 'Folder', default: 'INBOX' },
-      { key: 'ssl_verify', label: 'Verify the SSL certificate', type: 'checkbox', default: true },
-      { key: 'ignore_senders', label: 'Senders to ignore', type: 'list', placeholder: 'no-reply@, @example.com' },
-      { key: 'smtp_host', label: 'SMTP host (replies)', placeholder: 'smtp.example.com', helpText: 'Empty: no replies.' },
-      { key: 'smtp_port', label: 'SMTP port', type: 'number', default: 587 },
-      { key: 'smtp_secure', label: 'SMTP over TLS', type: 'checkbox' },
-    ],
-  }];
+    title: 'Email',
+    description: 'The mailbox the agent reads, and the SMTP server it replies through. Empty host: off.',
+    schema: MAIL_SCHEMA,
+  };
+
+  actions: Record<string, ModuleAction> = {
+    check: {
+      title: 'Check the mailbox',
+      description: 'Logs in to IMAP (and SMTP when set) with the saved section and counts the messages of the folder',
+      run: (_input, { config }) => checkMailbox(config),
+    },
+  };
 
   // An empty mail.host (as in the example config) means: not configured.
   isAvailable(config: any): boolean {

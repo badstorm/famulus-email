@@ -20,6 +20,11 @@ email_assistant:
 Environment overrides: `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_IGNORE_SENDERS`,
 `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`.
 
+Both sections are described with JSON Schema (`configSection`): the CLI and the app edit them through the core's
+API (`PUT /api/v1/config/mail`), validated, with the password masked. The action `check` (`POST
+/api/v1/modules/imap/actions/check`) logs in to IMAP and SMTP with the saved section and counts the folder's
+messages.
+
 The module stays off while `mail.host` is empty. The email state lives in the agent's database
 (`processed_emails`, in `DATA_DIR/famulus.db`): nothing to configure.
 
