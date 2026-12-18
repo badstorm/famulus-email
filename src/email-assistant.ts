@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { EmailRunModule, senderAddr, senderDisplayName, type EmailMeta, type SkillInfo } from './email-runs';
 import { renderSkillMap, logger } from '@duckpage/famulus';
-import type { Run } from '@duckpage/famulus';
+import type { ModuleConfigSection, Run } from '@duckpage/famulus';
 import type { EmailPipelineContext } from './types';
 
 export class EmailAssistantModule extends EmailRunModule {
@@ -11,6 +11,17 @@ export class EmailAssistantModule extends EmailRunModule {
   description = 'Runs the agent on each email, in a workspace per sender with the thread as a conversation, and replies by email';
   requiredConfig = ['processing'];
   dependsOn = ['imap'];
+
+  configSection: ModuleConfigSection = {
+    section: 'email_assistant',
+    title: 'Email assistant',
+    description: 'The default assistant: the agent works on each email and replies. A project with its own turns it off.',
+    schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: { enabled: { type: 'boolean', title: 'Enabled', default: true } },
+    },
+  };
 
   private language = '';
 
