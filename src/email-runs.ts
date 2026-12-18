@@ -33,6 +33,12 @@ export function slugify(s: string, max = 48): string {
 }
 
 // Estrae l'indirizzo da un header "Nome <indirizzo>" (o l'header intero se non nel formato atteso).
+/** What afterRun reports when the email does not end as completed. */
+export interface AfterRunOutcome {
+  status: EmailStatus;
+  note?: string;
+}
+
 export function senderAddr(fromAddr: string): string {
   const m = (fromAddr || '').match(/<([^>]+)>/);
   return (m ? m[1] : fromAddr || '').trim().toLowerCase();
@@ -112,8 +118,16 @@ export abstract class EmailRunModule extends BaseModule {
     // no-op
   }
 
-  /** After a run that ended well (the reply, Odoo...): no-op by default. A throw marks the email failed, to retry. */
-  protected async afterRun(_run: Run, _emailDir: string, _email: EmailMeta): Promise<void> {
+  /** The file, relative to the workspace, where the agent writes its reply: it becomes the run's answer. None by default. */
+  protected answerFile(_emailSlug: string): string | undefined {
+    return undefined;
+  }
+
+  /**
+   * After a run that ended well (the reply, Odoo...): no-op by default. A throw marks the email failed, to retry; an
+   * outcome with a status (e.g. skipped: the owner did not approve the reply) is recorded as the email's state.
+   */
+  protected async afterRun(_run: Run, _emailDir: string, _email: EmailMeta): Promise<AfterRunOutcome | void> {
     // no-op
   }
 
@@ -159,6 +173,9 @@ export abstract class EmailRunModule extends BaseModule {
         prompt: this.initialPromptText(emailSlug, email, clientName),
         title: `Email from ${clientName}: ${email.subject || 'no subject'}`,
         files: emailSlug,
+        requester: `email:${senderAddr(email.fromAddr) || 'unknown'}`,
+        principal: 'owner',
+        answerFile: this.answerFile(emailSlug),
       });
 
       ctx.handled = true;
@@ -190,8 +207,8 @@ export abstract class EmailRunModule extends BaseModule {
       return;
     }
     try {
-      await this.afterRun(run, emailDir, meta);
-      if (store) await store.updateStatus(uid, EmailStatus.COMPLETED, `run ${run.id} done`);
+      const outcome = await this.afterRun(run, emailDir, meta);
+      if (store) await store.updateStatus(uid, outcome?.status ?? EmailStatus.COMPLETED, outcome?.note ?? `run ${run.id} done`);
     } catch (exc: any) {
       logger.error(`${this.name}: email UID ${uid} after run ${run.id}: ${exc?.message || exc}`);
       if (store) await store.markFailed(uid, String(exc?.message || exc));

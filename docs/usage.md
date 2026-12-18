@@ -24,10 +24,13 @@ Each email becomes a [run](https://github.com/duckpage/famulus/blob/main/docs/mo
 2. the **thread is the conversation**: an email whose `In-Reply-To` or `References` names an earlier message of the
    workspace continues that conversation, so the agent starts from its summary and earlier emails instead of from
    zero; any other email starts a new one;
-3. the core queues the run (one at a time on a local model) and records it in the workspace's `history.md`;
+3. the core queues the run (one at a time on a local model), with the sender as requester (`email:<address>`) on
+   the owner's behalf; `RISPOSTA.md` is the run's answer, so the workspace's `history.md` and the conversation's
+   summary record the reply itself;
 4. when the run is done, the reply leaves in the same thread: `RISPOSTA.md` of the email's folder (or the agent's
-   answer) and the files in `output/`. This happens also when the run finishes after a restart. A run that fails
-   marks the email failed, and it is retried at a later poll (up to 5 times).
+   answer) and the files in `output/`, once approved by the owner when `mail.approve_replies` is on. This happens
+   also when the run finishes after a restart. A run that fails marks the email failed, and it is retried at a later
+   poll (up to 5 times).
 
 With [`@duckpage/famulus-odoo`](https://github.com/duckpage/famulus-odoo) the sender's Odoo user is resolved before the
 handlers run (`ctx.senderUserId`).

@@ -20,6 +20,10 @@ export const MAIL_SCHEMA = {
     smtp_host: { type: 'string', title: 'SMTP server', description: 'Empty: no replies' },
     smtp_port: { type: 'integer', title: 'SMTP port', minimum: 1, maximum: 65535, default: 587 },
     smtp_secure: { type: 'boolean', title: 'SMTP over TLS', description: 'Default: only on port 465' },
+    approve_replies: {
+      type: 'boolean', title: 'Approve every reply', default: false,
+      description: 'A reply goes out only once the owner approves it (chat, famulus requests answer, the app)',
+    },
   },
 };
 

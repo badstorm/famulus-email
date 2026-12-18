@@ -52,6 +52,7 @@ let database;
 let runs;
 let store;
 let assistant;
+const events = new EventEmitter();
 const inputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'famulus-email-input-'));
 
 test.before(async () => {
@@ -62,7 +63,7 @@ test.before(async () => {
   await store.init();
   runs = new RunService({
     db: () => database.db, dbReady: async () => {}, allReady: async () => {}, harness: async () => harness,
-    events: new EventEmitter(), config: parseRunsConfig({}, path.join(dataDir, 'workspaces')),
+    events, config: parseRunsConfig({}, path.join(dataDir, 'workspaces')),
     systemPrompt: () => 'You help.',
   });
   assistant = new EmailAssistantModule();
@@ -100,6 +101,10 @@ test('an email runs in the sender\'s workspace and its reply goes back in the th
   assert.equal(sent[0].email.messageId, '<m1@client.it>');
   assert.equal(sent[0].email.fromAddr, 'Mario Rossi <mario@client.it>');
   assert.equal(await store.getStatus(1), EmailStatus.COMPLETED);
+  // The sender asked, on the owner's behalf; the reply file is the answer and the history line, not "done".
+  assert.deepEqual([run.requester, run.principal], ['email:mario@client.it', 'owner']);
+  assert.equal(run.answer, `Reply for ${run.files}`);
+  assert.match(fs.readFileSync(path.join(run.workspace.path, 'history.md'), 'utf8'), /Order 1 → Reply for email-/);
 });
 
 test('a reply to the thread is the same conversation and knows the earlier email', async () => {
@@ -121,4 +126,33 @@ test('a failed run leaves the email failed, to be retried', async () => {
   assert.equal(run.status, 'error');
   assert.equal(sent.length, before, 'no reply');
   assert.equal(await store.getStatus(4), EmailStatus.FAILED);
+});
+
+test('with mail.approve_replies a reply waits for the owner: rejected is not sent, approved is', async () => {
+  const approving = new EmailAssistantModule();
+  await approving.setup({ ai: {}, extra: { mail: { host: 'imap.example.com', approve_replies: true } } },
+    { runs, owner: runs.owner, modules: new Map([['imap', { store }], ['mailer', mailer]]) });
+  const before = sent.length;
+  const asked = () => new Promise((resolve) => events.once('run.request', ({ request }) => resolve(request)));
+
+  let request = asked();
+  await store.insertEmail(email(5));
+  const ctx = { email: email(5), inputDir, senderUserId: null, modules: new Map(), db: null, store, handled: false };
+  await approving.onEmail(ctx);
+  const first = await request;
+  assert.equal(first.kind, 'approval');
+  assert.match(first.questions[0].question, /^Send the reply to Mario Rossi <mario@client\.it>: Order 5$/);
+  assert.match(first.questions[0].detail, /^Reply for email-/);
+  await runs.owner.answer(first.id, [{ id: 'decision', values: ['reject'], text: 'too vague' }]);
+  for (let i = 0; i < 100 && (await store.getStatus(5)) !== EmailStatus.SKIPPED; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(await store.getStatus(5), EmailStatus.SKIPPED);
+  assert.equal(sent.length, before, 'a rejected reply is not sent');
+
+  request = asked();
+  await store.insertEmail(email(6));
+  await approving.onEmail({ ...ctx, email: email(6), handled: false });
+  await runs.owner.answer((await request).id, [{ id: 'decision', values: ['approve'] }]);
+  for (let i = 0; i < 100 && sent.length === before; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(sent.length, before + 1);
+  assert.equal(sent[sent.length - 1].email.uid, 6);
 });
