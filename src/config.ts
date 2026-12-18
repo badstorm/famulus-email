@@ -12,6 +12,8 @@ export interface MailConfig {
   smtpHost?: string;
   smtpPort?: number;
   smtpSecure?: boolean;
+  /** A reply goes out only once the owner approves it (ctx.owner.approve). */
+  approveReplies?: boolean;
 }
 
 export function rawMailSection(config: any): any {
@@ -34,5 +36,6 @@ export function parseMailConfig(config: any): MailConfig | null {
     smtpHost: env.SMTP_HOST || raw.smtp_host || undefined,
     smtpPort: env.SMTP_PORT || raw.smtp_port ? parseInt(env.SMTP_PORT || raw.smtp_port, 10) : undefined,
     smtpSecure: env.SMTP_SECURE ? env.SMTP_SECURE === 'true' : raw.smtp_secure,
+    approveReplies: raw.approve_replies === true,
   };
 }

@@ -1,7 +1,9 @@
 // Default email assistant (email -> run in the sender's workspace -> reply); a project disables it with email_assistant.enabled: false.
 import * as fs from 'fs';
 import * as path from 'path';
-import { EmailRunModule, senderAddr, senderDisplayName, type EmailMeta, type SkillInfo } from './email-runs';
+import { EmailRunModule, senderAddr, senderDisplayName, type AfterRunOutcome, type EmailMeta, type SkillInfo } from './email-runs';
+import { parseMailConfig } from './config';
+import { EmailStatus } from './store';
 import { renderSkillMap, logger } from '@duckpage/famulus';
 import type { ModuleConfigSection, Run } from '@duckpage/famulus';
 import type { EmailPipelineContext } from './types';
@@ -30,8 +32,12 @@ export class EmailAssistantModule extends EmailRunModule {
     return super.isAvailable(config);
   }
 
+  /** mail.approve_replies: a reply goes out only once the owner approves it. */
+  private approveReplies = false;
+
   async setup(config: any, ctx?: any): Promise<void> {
     this.language = String(config.ai?.language || '').trim();
+    this.approveReplies = parseMailConfig(config)?.approveReplies === true;
     await super.setup(config, ctx);
   }
 
@@ -66,8 +72,13 @@ ${language}
     return `${heading}: read AGENTS.md and handle the email in \`${emailSlug}/email.md\` (attachments in \`${emailSlug}/attachments/\`, reply in \`${emailSlug}/RISPOSTA.md\`, files to attach in \`${emailSlug}/output/\`).`;
   }
 
-  // The reply: RISPOSTA.md (or the run's answer) and the files in output/, in the thread of the email.
-  protected async afterRun(run: Run, emailDir: string, email: EmailMeta): Promise<void> {
+  protected answerFile(emailSlug: string): string {
+    return `${emailSlug}/RISPOSTA.md`;
+  }
+
+  // The reply: RISPOSTA.md (or the run's answer) and the files in output/, in the thread of the email; with
+  // mail.approve_replies, only once the owner approves it.
+  protected async afterRun(run: Run, emailDir: string, email: EmailMeta): Promise<AfterRunOutcome | void> {
     const mailer = this.moduleCtx?.modules.get('mailer') as any;
     if (!mailer?.available) return; // SMTP not configured: no reply
 
@@ -80,6 +91,21 @@ ${language}
           .filter((f) => fs.statSync(path.join(outDir, f)).isFile())
           .map((f) => ({ filename: f, path: path.join(outDir, f) }))
       : [];
+
+    if (this.approveReplies) {
+      const owner = this.moduleCtx?.owner;
+      if (!owner) throw new Error('mail.approve_replies needs the core\'s owner requests (the database module)');
+      const files = attachments.length ? `\n\nAttachments: ${attachments.map((a) => a.filename).join(', ')}` : '';
+      const detail = `${text.length > 4000 ? `${text.slice(0, 4000)}\n…` : text}${files}`;
+      const decision = await owner.approve(run.id, {
+        key: 'reply', action: `Send the reply to ${email.fromAddr}: ${email.subject || 'no subject'}`, detail,
+      });
+      if (!decision.approved) {
+        const note = `reply not sent: ${decision.status === 'answered' ? 'rejected' : decision.status}${decision.note ? ` (${decision.note})` : ''}`;
+        logger.info(`${this.name}: email UID ${email.uid}: ${note} (run ${run.id})`);
+        return { status: EmailStatus.SKIPPED, note };
+      }
+    }
 
     await mailer.sendReply(email, text, attachments);
     logger.info(`${this.name}: reply to email UID ${email.uid} sent (run ${run.id})`);
